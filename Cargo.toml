@@ -1,6 +1,6 @@
 [package]
 name = "microdns"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 authors = ["Felix Schütt <felix.schuett@maps4print.com>"]
 description = "A minimal DNS resolver library with no external dependencies"

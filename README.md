@@ -11,7 +11,7 @@ A minimal DNS resolver library with zero dependencies, using only the Rust stand
 - **Zero dependencies**: Uses only Rust standard library
 - **Simple API**: Easy to use with sensible defaults
 - **Configurable**: Customize DNS servers, timeouts, retries and more
-- **Many record types**: A, AAAA, CNAME, NS, MX, TXT, PTR, SOA and CAA
+- **Many record types**: A, AAAA, CNAME, NS, MX, TXT, PTR, SOA, CAA and SRV
 - **Follows CNAME chains**: With a hop limit and a loop check
 - **Big answers**: EDNS0 with 1232 bytes, and TCP when an answer is truncated
 - **Safe against bad answers**: Random ids, a new socket per query, and every answer is checked against the question
@@ -27,7 +27,7 @@ Add this to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-microdns = "0.2.0"
+microdns = "0.2.1"
 ```
 
 ## Usage
@@ -135,6 +135,32 @@ fn main() -> Result<(), microdns::Error> {
     let _name_servers = resolver.lookup_ns("example.org")?;
     let _addresses = resolver.lookup_ip("example.org")?;
     let _mail = resolver.lookup_mx("example.org")?;
+    Ok(())
+}
+```
+
+### Service records (SRV)
+
+An SRV record says where a service runs: the host, the port, a priority and a weight.
+`lookup_srv` returns the records in the order to try them: the lowest priority number first, and
+the highest weight first within a priority. A target that is the root name says that the domain
+does not offer the service.
+
+```rust
+use microdns::Resolver;
+
+fn main() -> Result<(), microdns::Error> {
+    let resolver = Resolver::system();
+    for srv in resolver.lookup_srv("_imaps._tcp.example.org")? {
+        if srv.is_unavailable() {
+            println!("no IMAP over TLS here");
+        } else {
+            println!(
+                "{}:{} (priority {}, weight {})",
+                srv.target, srv.port, srv.priority, srv.weight
+            );
+        }
+    }
     Ok(())
 }
 ```

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.1 - 2026-12-09
+
+### Added
+
+- SRV records (RFC 2782). A record is decoded into its priority, weight, port and target. The target may use name compression.
+- `SrvRecord` with the fields `priority`, `weight`, `port` and `target`. `SrvRecord::is_unavailable()` is true when the target is the root name: the domain says that it does not offer the service.
+- `RecordData::SRV(SrvRecord)`. It prints as `5 0 993 imap.example.org`.
+- `RecordType::SRV` and `DNS_TYPE_SRV` (33). `RecordType::SRV` is a constant and not a variant, so no `match` on `RecordType` breaks. It is the same value as `RecordType::Other(33)` and as `RecordType::from(33)`, and its text is `SRV`.
+- `Resolver::lookup_srv()` and `Lookup::srv()` give the SRV records in the order to try them: the lowest priority number first, then the highest weight first. Equal records keep the order of the answer.
+- Tests for SRV: real packets, a round trip, a compressed target, a record that is cut off, a port that is cut off, a target that is too long, and a target with a pointer loop.
+- An ignored test asks the real network for an SRV record.
+- `examples/lookup.rs` knows the type SRV.
+
+### Changed
+
+- The text of `RecordType::Other(33)` is `SRV`. It was `TYPE33`.
+
+Nothing else changes. The API of 0.2.0 stays as it is.
+
 ## 0.2.0 - 2026-12-09
 
 ### Added
