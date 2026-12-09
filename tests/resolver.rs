@@ -6,13 +6,13 @@ mod common;
 
 use common::fixtures::*;
 use common::{
-    a_record, cname_record, id_of, record, txt_record, unhex, wire_name, with_id, Packet, Proto,
-    Reply, StandIn, QUESTION_NAME,
+    a_record, cname_record, id_of, record, srv_record, txt_record, unhex, wire_name, with_id,
+    Packet, Proto, Reply, StandIn, QUESTION_NAME,
 };
 use microdns::{
     lookup_dns_records, lookup_ip_addresses_with_config, lookup_mx_records_with_config,
     resolve_mx_server_ips_with_config, DnsConfig, Error, Message, RecordData, RecordType, Resolver,
-    ResolverConfig, Transport,
+    ResolverConfig, SrvRecord, Transport,
 };
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -893,6 +893,143 @@ fn ptr_of_real_packets() {
             .lookup_ptr("2001:4860:4860::8888".parse().unwrap())
             .unwrap(),
         vec!["dns.google".to_string()]
+    );
+}
+
+fn srv(priority: u16, weight: u16, port: u16, target: &str) -> SrvRecord {
+    SrvRecord {
+        priority,
+        weight,
+        port,
+        target: target.to_string(),
+    }
+}
+
+#[test]
+fn srv_lookups_of_real_packets() {
+    let server = serve(SRV_IMAPS_GMAIL_COM);
+    let resolver = resolver_for(&server);
+    assert_eq!(
+        resolver.lookup_srv("_imaps._tcp.gmail.com").unwrap(),
+        vec![srv(5, 0, 993, "imap.gmail.com")]
+    );
+    // The query asks for type 33.
+    let query = server.seen()[0].message();
+    assert_eq!(query.questions[0].name, "_imaps._tcp.gmail.com");
+    assert_eq!(query.questions[0].record_type, 33);
+
+    let found = resolver
+        .lookup("_imaps._tcp.gmail.com", RecordType::SRV)
+        .unwrap();
+    assert_eq!(found.record_type, RecordType::SRV);
+    assert_eq!(found.values(), vec!["5 0 993 imap.gmail.com"]);
+    assert_eq!(found.ttl(), Some(86400));
+    assert!(found.cnames.is_empty());
+
+    let server = serve(SRV_SIP_TLS_MICROSOFT_COM);
+    assert_eq!(
+        resolver_for(&server)
+            .lookup_srv("_sip._tls.microsoft.com")
+            .unwrap(),
+        vec![srv(100, 1, 443, "sipdir.online.lync.com")]
+    );
+}
+
+#[test]
+fn an_srv_record_that_says_not_offered() {
+    let server = serve(SRV_IMAP_FASTMAIL_COM);
+    let found = resolver_for(&server)
+        .lookup_srv("_imap._tcp.fastmail.com")
+        .unwrap();
+    assert_eq!(found, vec![srv(0, 0, 0, "")]);
+    assert!(found[0].is_unavailable());
+}
+
+#[test]
+fn srv_records_come_in_the_order_to_try_them() {
+    // The port says which record it is. The order is the lowest priority first, within a
+    // priority the highest weight first, and equal records stay in the order of the answer.
+    let server = StandIn::start(|_, query| {
+        let packet = [
+            (20, 10, 2001, "c.example.org"),
+            (10, 5, 1001, "a.example.org"),
+            (10, 60, 1002, "b.example.org"),
+            (30, 0, 3001, "d.example.org"),
+            (10, 60, 1003, "e.example.org"),
+            (10, 0, 1004, "f.example.org"),
+        ]
+        .iter()
+        .fold(
+            Packet::response_to(query),
+            |packet, &(priority, weight, port, target)| {
+                packet.answer(srv_record(
+                    &QUESTION_NAME,
+                    300,
+                    (priority, weight, port),
+                    target,
+                ))
+            },
+        );
+        vec![packet.reply()]
+    });
+    let found = resolver_for(&server)
+        .lookup_srv("_imaps._tcp.example.org")
+        .unwrap();
+    let ports: Vec<u16> = found.iter().map(|record| record.port).collect();
+    assert_eq!(ports, vec![1002, 1003, 1001, 1004, 2001, 3001]);
+    let priorities: Vec<u16> = found.iter().map(|record| record.priority).collect();
+    assert_eq!(priorities, vec![10, 10, 10, 10, 20, 30]);
+    assert_eq!(found[0].target, "b.example.org");
+}
+
+#[test]
+fn srv_records_behind_a_cname() {
+    let server = StandIn::start(|_, query| {
+        let packet = Packet::response_to(query)
+            .answer(cname_record(
+                &QUESTION_NAME,
+                300,
+                "_imaps._tcp.mail.example.net",
+            ))
+            .answer(srv_record(
+                &wire_name("_imaps._tcp.mail.example.net"),
+                300,
+                (10, 20, 993),
+                "imap.mail.example.net",
+            ));
+        vec![packet.reply()]
+    });
+    let found = resolver_for(&server)
+        .lookup("_imaps._tcp.example.org", RecordType::SRV)
+        .unwrap();
+    assert_eq!(found.canonical_name, "_imaps._tcp.mail.example.net");
+    assert_eq!(found.cnames.len(), 1);
+    assert_eq!(found.srv(), vec![srv(10, 20, 993, "imap.mail.example.net")]);
+    assert_eq!(server.seen().len(), 1);
+}
+
+#[test]
+fn srv_nxdomain_nodata_and_a_bad_record() {
+    let server = serve(NXDOMAIN_SRV_XMPP_SERVER_GMAIL_COM);
+    let result = resolver_for(&server).lookup_srv("_xmpp-server._tcp.gmail.com");
+    assert!(matches!(result, Err(Error::NxDomain)), "{:?}", result);
+
+    // The name exists, it holds no SRV record.
+    let server = StandIn::start(|_, query| vec![Packet::response_to(query).reply()]);
+    let result = resolver_for(&server).lookup_srv("_imaps._tcp.example.org");
+    assert!(matches!(result, Err(Error::NoRecordsFound)), "{:?}", result);
+
+    // A record whose port is cut off is a bad packet, not an empty answer.
+    let server = StandIn::start(|_, query| {
+        let packet =
+            Packet::response_to(query).answer(record(&QUESTION_NAME, 33, 60, &[0, 1, 0, 2, 1]));
+        vec![packet.reply()]
+    });
+    let result = resolver_for(&server).lookup_srv("_imaps._tcp.example.org");
+    assert!(
+        matches!(result, Err(Error::MalformedPacket)),
+        "{:?}",
+        result
     );
 }
 

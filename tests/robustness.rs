@@ -75,6 +75,10 @@ fn fixtures() -> Vec<Vec<u8>> {
         TXT_GITHUB_COM_TRUNCATED,
         TXT_GITHUB_COM_TCP,
         A_EXAMPLE_COM_AUTHORITATIVE,
+        SRV_IMAPS_GMAIL_COM,
+        SRV_IMAP_FASTMAIL_COM,
+        SRV_SIP_TLS_MICROSOFT_COM,
+        NXDOMAIN_SRV_XMPP_SERVER_GMAIL_COM,
     ]
     .iter()
     .map(|hex| unhex(hex))
@@ -373,6 +377,11 @@ fn data_of_the_wrong_size() {
             6,
             vec![0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
         ), // SOA, 19 bytes
+        (33, vec![]),             // SRV without anything
+        (33, vec![0, 1]),         // SRV with a priority only
+        (33, vec![0, 1, 0, 2]),   // SRV without a port
+        (33, vec![0, 1, 0, 2, 1]), // SRV with half a port
+        (33, vec![0, 1, 0, 2, 1, 0xBB]), // SRV without a target
         (257, vec![0]),           // CAA without a tag length
         (257, vec![0, 9, b'a']),  // CAA with a tag that is longer than the data
         (16, vec![5, b'a', b'b']), // TXT whose string is longer than the data
@@ -408,6 +417,119 @@ fn an_mx_name_that_starts_after_the_data() {
     record.extend_from_slice(&wire_name("mail.example.com"));
     let packet = answer_packet(1, &[record]);
     assert!(Message::parse(&packet).is_err());
+}
+
+#[test]
+fn an_srv_name_that_runs_past_the_data() {
+    // The target says 5 bytes, the data holds 3 of them, and the bytes after the record are
+    // there, but they are not part of the data.
+    let mut record = common::record(&[0xC0, 0x0C], 33, 60, &[0, 1, 0, 2, 1, 0xBB, 5, b'a', b'b']);
+    record.extend_from_slice(&[b'c', b'd', b'e', 0]);
+    let packet = answer_packet(1, &[record]);
+    assert!(matches!(
+        Message::parse(&packet),
+        Err(Error::MalformedPacket)
+    ));
+}
+
+#[test]
+fn an_srv_target_that_starts_after_the_data() {
+    // The data holds the three numbers. A valid name follows in the packet, outside the data.
+    let mut record = common::record(&[0xC0, 0x0C], 33, 60, &[0, 1, 0, 2, 1, 0xBB]);
+    record.extend_from_slice(&wire_name("imap.example.com"));
+    let packet = answer_packet(1, &[record]);
+    assert!(matches!(
+        Message::parse(&packet),
+        Err(Error::MalformedPacket)
+    ));
+}
+
+#[test]
+fn an_srv_target_is_cut_at_255_bytes() {
+    // Three labels of 63 bytes and a fourth: 192 + 62 bytes with the length bytes, and the final
+    // zero. A fourth label of 61 bytes makes 255, the longest name. 62 bytes make 256.
+    let target = |last: usize| {
+        wire_name(&format!(
+            "{}.{}.{}.{}",
+            "a".repeat(63),
+            "b".repeat(63),
+            "c".repeat(63),
+            "d".repeat(last)
+        ))
+    };
+    let packet_with = |target: Vec<u8>| {
+        let mut data = vec![0, 1, 0, 2, 1, 0xBB];
+        data.extend_from_slice(&target);
+        answer_packet(1, &[common::record(&[0xC0, 0x0C], 33, 60, &data)])
+    };
+
+    assert_eq!(target(61).len(), 255);
+    assert!(Message::parse(&packet_with(target(61))).is_ok());
+    assert_eq!(target(62).len(), 256);
+    assert!(matches!(
+        Message::parse(&packet_with(target(62))),
+        Err(Error::MalformedPacket)
+    ));
+    // Far too long: eight labels of 63 bytes.
+    let huge = wire_name(&vec!["e".repeat(63); 8].join("."));
+    assert!(matches!(
+        Message::parse(&packet_with(huge)),
+        Err(Error::MalformedPacket)
+    ));
+}
+
+#[test]
+fn an_srv_target_that_loops_or_leaves_the_packet() {
+    let packet_with = |target: &[u8]| {
+        let mut data = vec![0, 1, 0, 2, 1, 0xBB];
+        data.extend_from_slice(target);
+        answer_packet(1, &[common::record(&[0xC0, 0x0C], 33, 60, &data)])
+    };
+    // The target starts at byte 47: the question ends at 29, then come the owner (2 bytes), the 10
+    // fixed bytes and the 6 bytes of numbers.
+    let target_at = answer_packet(1, &[]).len() + 2 + 10 + 6;
+    assert_eq!(target_at, 47);
+
+    // A pointer to itself.
+    assert!(matches!(
+        Message::parse(&packet_with(&[0xC0, target_at as u8])),
+        Err(Error::MalformedPacket)
+    ));
+    // A label, then a pointer back to the label: the name grows until it is too long.
+    assert!(matches!(
+        Message::parse(&packet_with(&[1, b'a', 0xC0, target_at as u8])),
+        Err(Error::MalformedPacket)
+    ));
+    // A pointer behind the end of the packet.
+    assert!(matches!(
+        Message::parse(&packet_with(&[0xC0, 0xFF])),
+        Err(Error::MalformedPacket)
+    ));
+    // A pointer that is cut off.
+    assert!(matches!(
+        Message::parse(&packet_with(&[0xC0])),
+        Err(Error::MalformedPacket)
+    ));
+    // The reserved label types.
+    for first in [0x40u8, 0x80] {
+        assert!(matches!(
+            Message::parse(&packet_with(&[first, b'a', 0])),
+            Err(Error::MalformedPacket)
+        ));
+    }
+}
+
+#[test]
+fn every_srv_port_is_a_port() {
+    // The port is any 16-bit number. There is no value that is refused, also not 0.
+    for port in [0u16, 1, 80, 993, 0x7FFF, 0x8000, 0xFFFE, 0xFFFF] {
+        let record = common::srv_record(&[0xC0, 0x0C], 60, (1, 2, port), "imap.example.com");
+        let message = Message::parse(&answer_packet(1, &[record])).unwrap();
+        match &message.answers[0].data {
+            microdns::RecordData::SRV(srv) => assert_eq!(srv.port, port),
+            other => panic!("expected SRV, got {:?}", other),
+        }
+    }
 }
 
 #[test]

@@ -9,7 +9,7 @@ use microdns::{
     build_dns_query, parse_answer, parse_dns_header, parse_dns_name, parse_ip_records,
     parse_mx_records, parse_reverse_name, parse_server_address, reverse_name, skip_question,
     DnsConfig, DnsHeader, Error, Message, MxRecord, Query, RecordData, RecordType, ResolverConfig,
-    DEFAULT_EDNS_PAYLOAD_SIZE, DNS_TYPE_MX,
+    SrvRecord, DEFAULT_EDNS_PAYLOAD_SIZE, DNS_TYPE_MX, DNS_TYPE_SRV,
 };
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::time::Duration;
@@ -23,6 +23,36 @@ fn txt_of(record: &microdns::DnsRecord) -> &microdns::TxtRecord {
         RecordData::TXT(txt) => txt,
         other => panic!("expected TXT, got {:?}", other),
     }
+}
+
+fn srv_of(record: &microdns::DnsRecord) -> &SrvRecord {
+    match &record.data {
+        RecordData::SRV(srv) => srv,
+        other => panic!("expected SRV, got {:?}", other),
+    }
+}
+
+fn srv(priority: u16, weight: u16, port: u16, target: &str) -> SrvRecord {
+    SrvRecord {
+        priority,
+        weight,
+        port,
+        target: target.to_string(),
+    }
+}
+
+/// A packet that asks `_imaps._tcp.example.com` for SRV records, with these answers. The name of
+/// the question starts at byte 12, and `example.com` inside it at byte 24.
+fn srv_packet(answers: &[Vec<u8>]) -> Vec<u8> {
+    let mut packet = unhex("123481800001");
+    packet.extend_from_slice(&(answers.len() as u16).to_be_bytes());
+    packet.extend_from_slice(&[0, 0, 0, 0]);
+    packet.extend_from_slice(&wire_name("_imaps._tcp.example.com"));
+    packet.extend_from_slice(&[0, 33, 0, 1]);
+    for answer in answers {
+        packet.extend_from_slice(answer);
+    }
+    packet
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -134,6 +164,118 @@ fn mx_records() {
     assert_eq!(mx.len(), 5);
     assert_eq!(mx[0], (10, "alt1.gmail-smtp-in.l.google.com".to_string()));
     assert_eq!(mx[2], (5, "gmail-smtp-in.l.google.com".to_string()));
+}
+
+#[test]
+fn srv_records() {
+    let message = parse(SRV_IMAPS_GMAIL_COM);
+    assert_eq!(message.questions[0].name, "_imaps._tcp.gmail.com");
+    assert_eq!(message.questions[0].record_type, 33);
+    assert_eq!(message.answers.len(), 1);
+    let answer = &message.answers[0];
+    assert_eq!(answer.name, "_imaps._tcp.gmail.com");
+    assert_eq!(answer.record_type, 33);
+    assert_eq!(answer.rtype(), RecordType::SRV);
+    assert_eq!(answer.class, 1);
+    assert_eq!(answer.ttl, 86400);
+    assert_eq!(srv_of(answer), &srv(5, 0, 993, "imap.gmail.com"));
+    assert!(!srv_of(answer).is_unavailable());
+
+    let message = parse(SRV_SIP_TLS_MICROSOFT_COM);
+    assert_eq!(
+        srv_of(&message.answers[0]),
+        &srv(100, 1, 443, "sipdir.online.lync.com")
+    );
+}
+
+#[test]
+fn srv_with_the_root_as_target_is_not_offered() {
+    // RFC 2782: a target of "." says that the service is decidedly not available.
+    let message = parse(SRV_IMAP_FASTMAIL_COM);
+    let found = srv_of(&message.answers[0]);
+    assert_eq!(found, &srv(0, 0, 0, ""));
+    assert!(found.is_unavailable());
+}
+
+#[test]
+fn srv_round_trip() {
+    for (numbers, target) in [
+        ((0, 0, 0), ""),
+        ((1, 2, 3), "a"),
+        ((10, 60, 993), "imap.example.org"),
+        ((0x8000, 0x00FF, 0xFF00), "host.sub.example.org"),
+        ((65535, 65535, 65535), "x.example.com"),
+    ] {
+        let record = common::srv_record(&common::QUESTION_NAME, 300, numbers, target);
+        let message = Message::parse(&srv_packet(&[record])).unwrap();
+        assert_eq!(message.answers.len(), 1);
+        assert_eq!(message.answers[0].ttl, 300);
+        assert_eq!(
+            srv_of(&message.answers[0]),
+            &srv(numbers.0, numbers.1, numbers.2, target)
+        );
+    }
+}
+
+#[test]
+fn srv_target_may_be_compressed() {
+    // The target of the first record starts at byte 59: the name of the question and its type
+    // and class end at 41, then come the owner (2 bytes), the 10 fixed bytes and 6 bytes of
+    // numbers.
+    let first_target = srv_packet(&[]).len() + 2 + 10 + 6;
+    assert_eq!(first_target, 59);
+
+    let data = |target: &[u8]| {
+        let mut data = vec![0, 10, 0, 60, 0x03, 0xE1]; // priority 10, weight 60, port 993
+        data.extend_from_slice(target);
+        data
+    };
+    let record = |target: &[u8]| common::record(&common::QUESTION_NAME, 33, 60, &data(target));
+    let packet = srv_packet(&[
+        // A label, then a pointer to `example.com` inside the name of the question.
+        record(&[4, b'i', b'm', b'a', b'p', 0xC0, 24]),
+        // Only a pointer, to the whole name of the question.
+        record(&[0xC0, 12]),
+        // Only a pointer, to `example.com`.
+        record(&[0xC0, 24]),
+        // A label, then a pointer to the target of the first record.
+        record(&[3, b'm', b'x', b'1', 0xC0, first_target as u8]),
+    ]);
+    let message = Message::parse(&packet).unwrap();
+    let targets: Vec<&str> = message
+        .answers
+        .iter()
+        .map(|answer| srv_of(answer).target.as_str())
+        .collect();
+    assert_eq!(
+        targets,
+        vec![
+            "imap.example.com",
+            "_imaps._tcp.example.com",
+            "example.com",
+            "mx1.imap.example.com"
+        ]
+    );
+    for answer in &message.answers {
+        let found = srv_of(answer);
+        assert_eq!((found.priority, found.weight, found.port), (10, 60, 993));
+    }
+}
+
+#[test]
+fn srv_as_text() {
+    assert_eq!(
+        parse(SRV_IMAPS_GMAIL_COM).answers[0].data.to_string(),
+        "5 0 993 imap.gmail.com"
+    );
+    assert_eq!(
+        parse(SRV_SIP_TLS_MICROSOFT_COM).answers[0].data.to_string(),
+        "100 1 443 sipdir.online.lync.com"
+    );
+    assert_eq!(
+        parse(SRV_IMAP_FASTMAIL_COM).answers[0].data.to_string(),
+        "0 0 0 ."
+    );
 }
 
 #[test]
@@ -594,6 +736,24 @@ fn query_bytes() {
 }
 
 #[test]
+fn srv_query_bytes() {
+    let query = Query {
+        id: 0x0102,
+        name: "_imaps._tcp.example.org".to_string(),
+        record_type: RecordType::SRV,
+        recursion_desired: true,
+        edns_payload_size: None,
+    };
+    let expected = [
+        unhex("010201000001000000000000"),
+        wire_name("_imaps._tcp.example.org"),
+        unhex("00210001"),
+    ]
+    .concat();
+    assert_eq!(query.to_bytes().unwrap(), expected);
+}
+
+#[test]
 fn queries_have_random_ids() {
     let mut ids = std::collections::HashSet::new();
     for _ in 0..1000 {
@@ -858,4 +1018,19 @@ fn record_type_numbers() {
     assert_eq!(RecordType::Other(999).code(), 999);
     assert_eq!(RecordType::Other(999).to_string(), "TYPE999");
     assert_eq!(RecordType::TXT.to_string(), "TXT");
+}
+
+#[test]
+fn the_srv_record_type_is_a_constant() {
+    // SRV is not a variant, so the enum of version 0.2.0 stays as it was.
+    assert_eq!(DNS_TYPE_SRV, 33);
+    assert_eq!(RecordType::SRV.code(), 33);
+    assert_eq!(RecordType::SRV, RecordType::Other(33));
+    assert_eq!(RecordType::from(33), RecordType::SRV);
+    assert_eq!(u16::from(RecordType::SRV), 33);
+    assert_eq!(RecordType::SRV.to_string(), "SRV");
+    assert_eq!(RecordType::Other(34).to_string(), "TYPE34");
+    // It works as a pattern, like a variant.
+    assert!(matches!(RecordType::from(33), RecordType::SRV));
+    assert!(!matches!(RecordType::from(34), RecordType::SRV));
 }
