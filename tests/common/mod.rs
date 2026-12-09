@@ -75,6 +75,21 @@ pub fn cname_record(owner: &[u8], ttl: u32, target: &str) -> Vec<u8> {
     record(owner, 5, ttl, &wire_name(target))
 }
 
+/// An SRV record with the target written out
+pub fn srv_record(
+    owner: &[u8],
+    ttl: u32,
+    (priority, weight, port): (u16, u16, u16),
+    target: &str,
+) -> Vec<u8> {
+    let mut data = Vec::new();
+    data.extend_from_slice(&priority.to_be_bytes());
+    data.extend_from_slice(&weight.to_be_bytes());
+    data.extend_from_slice(&port.to_be_bytes());
+    data.extend_from_slice(&wire_name(target));
+    record(owner, 33, ttl, &data)
+}
+
 /// A TXT record with one character-string
 pub fn txt_record(owner: &[u8], ttl: u32, text: &str) -> Vec<u8> {
     let mut data = vec![text.len() as u8];

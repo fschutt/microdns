@@ -165,6 +165,19 @@ fn test_reverse_dns() -> Result<(), Error> {
 
 #[test]
 #[ignore = "needs the network"]
+fn test_srv_records() -> Result<(), Error> {
+    let found = Resolver::public().lookup_srv("_imaps._tcp.gmail.com")?;
+    assert!(!found.is_empty());
+    assert_eq!(found[0].port, 993);
+    assert_eq!(found[0].target, "imap.gmail.com");
+    // A service that the domain does not offer is a record with the root as the target.
+    let found = Resolver::public().lookup_srv("_imap._tcp.fastmail.com")?;
+    assert!(found.iter().all(|record| record.is_unavailable()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the network"]
 fn test_authoritative_servers() -> Result<(), Error> {
     let public = Resolver::public();
     let delegation = public.find_delegation("www.example.com")?;
