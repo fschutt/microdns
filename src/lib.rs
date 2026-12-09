@@ -2,8 +2,8 @@
 //!
 //! A minimal DNS resolver library using only the Rust standard library.
 //!
-//! This crate looks up A, AAAA, CNAME, NS, MX, TXT, PTR, SOA and CAA records. It asks over UDP
-//! with EDNS0 and asks again over TCP when an answer is cut off. It uses a random id for every
+//! This crate looks up A, AAAA, CNAME, NS, MX, TXT, PTR, SOA, CAA and SRV records. It asks over
+//! UDP with EDNS0 and asks again over TCP when an answer is cut off. It uses a random id for every
 //! query and ignores every answer that does not repeat the id and the question. It follows CNAME
 //! chains, and it can ask the authoritative servers of a zone directly, without a cache. It is
 //! blocking, has no dependencies and has no unsafe code.
@@ -46,6 +46,31 @@
 //!     }
 //!     for alias in &found.cnames {
 //!         println!("alias: {} -> {:?}", alias.name, alias.data);
+//!     }
+//!     Ok(())
+//! }
+//! ```
+//!
+//! ## Service records
+//!
+//! An SRV record says where a service runs: the host, the port, and a priority and a weight to
+//! choose between hosts. [`Resolver::lookup_srv`] returns them in the order to try them. A target
+//! that is the root name says that the service is not offered.
+//!
+//! ```rust,no_run
+//! use microdns::Resolver;
+//!
+//! fn main() -> Result<(), microdns::Error> {
+//!     let resolver = Resolver::system();
+//!     for srv in resolver.lookup_srv("_imaps._tcp.example.org")? {
+//!         if srv.is_unavailable() {
+//!             println!("no IMAP over TLS here");
+//!         } else {
+//!             println!(
+//!                 "{}:{} (priority {}, weight {})",
+//!                 srv.target, srv.port, srv.priority, srv.weight
+//!             );
+//!         }
 //!     }
 //!     Ok(())
 //! }
@@ -139,9 +164,9 @@ pub use message::{
 };
 pub use name::parse_dns_name;
 pub use record::{
-    parse_answer, DnsRecord, RecordData, RecordType, SoaRecord, TxtRecord, DNS_CLASS_IN,
+    parse_answer, DnsRecord, RecordData, RecordType, SoaRecord, SrvRecord, TxtRecord, DNS_CLASS_IN,
     DNS_TYPE_A, DNS_TYPE_AAAA, DNS_TYPE_CAA, DNS_TYPE_CNAME, DNS_TYPE_MX, DNS_TYPE_NS,
-    DNS_TYPE_OPT, DNS_TYPE_PTR, DNS_TYPE_SOA, DNS_TYPE_TXT,
+    DNS_TYPE_OPT, DNS_TYPE_PTR, DNS_TYPE_SOA, DNS_TYPE_SRV, DNS_TYPE_TXT,
 };
 pub use resolver::{Delegation, Lookup, NameServer, Resolver, Response, ServerAnswer, Transport};
 pub use reverse::{parse_reverse_name, reverse_name};
