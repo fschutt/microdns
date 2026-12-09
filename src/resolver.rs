@@ -78,6 +78,14 @@ impl Lookup {
         self.records.iter().map(|record| record.ttl).min()
     }
 
+    /// The data of every record as text, see the `Display` of [`RecordData`]
+    pub fn values(&self) -> Vec<String> {
+        self.records
+            .iter()
+            .map(|record| record.data.to_string())
+            .collect()
+    }
+
     /// The text of the TXT records, one string per record. The character-strings of a record are
     /// joined without a separator.
     pub fn txt(&self) -> Vec<String> {

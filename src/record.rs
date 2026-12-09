@@ -197,6 +197,43 @@ pub enum RecordData {
     Unknown,
 }
 
+impl fmt::Display for RecordData {
+    /// The data as a DNS tool writes it: an address, `10 mail.example.org` for MX, the joined text
+    /// of a TXT record, a name for CNAME, NS and PTR, the seven fields of an SOA record, and
+    /// `0 issue "pki.goog"` for CAA. The root name is written `.`.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fn name(name: &str) -> &str {
+            if name.is_empty() {
+                "."
+            } else {
+                name
+            }
+        }
+        match self {
+            RecordData::MX { priority, server } => write!(f, "{} {}", priority, name(server)),
+            RecordData::A(ip) => write!(f, "{}", ip),
+            RecordData::AAAA(ip) => write!(f, "{}", ip),
+            RecordData::CNAME(target) | RecordData::NS(target) | RecordData::PTR(target) => {
+                f.write_str(name(target))
+            }
+            RecordData::TXT(txt) => write!(f, "{}", txt),
+            RecordData::SOA(soa) => write!(
+                f,
+                "{} {} {} {} {} {} {}",
+                name(&soa.primary),
+                name(&soa.mailbox),
+                soa.serial,
+                soa.refresh,
+                soa.retry,
+                soa.expire,
+                soa.minimum
+            ),
+            RecordData::CAA { flags, tag, value } => write!(f, "{} {} \"{}\"", flags, tag, value),
+            RecordData::Unknown => f.write_str("(unknown record type)"),
+        }
+    }
+}
+
 /// DNS record structure
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DnsRecord {
