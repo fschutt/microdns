@@ -66,6 +66,7 @@ fn lookup_over_udp() {
         found.addresses(),
         vec![ip(104, 20, 23, 154), ip(172, 66, 147, 243)]
     );
+    assert_eq!(found.values(), vec!["104.20.23.154", "172.66.147.243"]);
     assert_eq!(found.name, "example.com");
     assert_eq!(found.canonical_name, "example.com");
     assert!(found.cnames.is_empty());

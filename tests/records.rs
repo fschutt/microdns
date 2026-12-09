@@ -330,6 +330,43 @@ fn unknown_types_are_skipped_by_their_length() {
     );
 }
 
+#[test]
+fn record_data_as_text() {
+    let texts = |hex: &str| -> Vec<String> {
+        parse(hex)
+            .answers
+            .iter()
+            .map(|r| r.data.to_string())
+            .collect()
+    };
+    assert_eq!(
+        texts(A_EXAMPLE_COM),
+        vec!["104.20.23.154", "172.66.147.243"]
+    );
+    assert_eq!(
+        texts(AAAA_EXAMPLE_COM),
+        vec!["2606:4700:10::ac42:93f3", "2606:4700:10::6814:179a"]
+    );
+    assert_eq!(
+        texts(NS_EXAMPLE_COM),
+        vec!["hera.ns.cloudflare.com", "elliott.ns.cloudflare.com"]
+    );
+    assert_eq!(texts(MX_GMAIL_COM)[2], "5 gmail-smtp-in.l.google.com");
+    assert_eq!(texts(MX_EXAMPLE_COM), vec!["0 ."]);
+    assert_eq!(texts(PTR_8_8_8_8), vec!["dns.google"]);
+    assert_eq!(
+        texts(TXT_DOMAINCONNECT_CLOUDFLARE_COM),
+        vec!["api.cloudflare.com/client/v4/dns/domainconnect"]
+    );
+    assert_eq!(
+        texts(SOA_EXAMPLE_COM),
+        vec!["elliott.ns.cloudflare.com dns.cloudflare.com 2422151317 10000 2400 604800 1800"]
+    );
+    assert_eq!(texts(CAA_GOOGLE_COM), vec!["0 issue \"pki.goog\""]);
+    assert_eq!(texts(A_WWW_GITHUB_COM), vec!["github.com", "140.82.121.4"]);
+    assert_eq!(RecordData::Unknown.to_string(), "(unknown record type)");
+}
+
 // ---------------------------------------------------------------------------------------------
 // Header, names and the functions of version 0.1
 

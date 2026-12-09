@@ -18,6 +18,7 @@
 - `Resolver::find_delegation()` and `Resolver::authoritative()` find the name servers of a zone.
 - `reverse_name()` and `parse_reverse_name()` for IPv4 and IPv6.
 - `Message`, `Query`, `Question` and `Edns` for the whole packet.
+- `RecordData` implements `Display`, and `Lookup::values()` gives the data of every record as text.
 - `Error::NxDomain`, `ServFail`, `InvalidName`, `Truncated`, `CnameLoop`, `CnameChainTooLong`, `NoServers` and `Mismatch`.
 - `Error::is_missing()` is true for NXDOMAIN and NODATA.
 - `examples/lookup.rs`, a small `dig`.
