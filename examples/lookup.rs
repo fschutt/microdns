@@ -23,6 +23,7 @@ fn parse_type(text: &str) -> Option<RecordType> {
         "PTR" => RecordType::PTR,
         "SOA" => RecordType::SOA,
         "CAA" => RecordType::CAA,
+        "SRV" => RecordType::SRV,
         _ => return None,
     };
     Some(record_type)
@@ -32,6 +33,7 @@ fn parse_type(text: &str) -> Option<RecordType> {
 fn show(data: &RecordData) -> String {
     match data {
         RecordData::TXT(txt) => format!("{:?}", txt.to_string_lossy()),
+        RecordData::SRV(_) => data.to_string(),
         other => format!("{:?}", other),
     }
 }

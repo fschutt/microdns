@@ -21,6 +21,8 @@ pub const DNS_TYPE_MX: u16 = 15;
 pub const DNS_TYPE_TXT: u16 = 16;
 /// AAAA record (IPv6 address)
 pub const DNS_TYPE_AAAA: u16 = 28;
+/// SRV record (where a service runs, RFC 2782)
+pub const DNS_TYPE_SRV: u16 = 33;
 /// OPT pseudo record (EDNS0)
 pub const DNS_TYPE_OPT: u16 = 41;
 /// CAA record (which CAs may issue certificates)
@@ -51,11 +53,16 @@ pub enum RecordType {
     /// Certification authority authorization
     CAA,
     /// Any other type, by its number. Use [`RecordType::from`] to build it: that turns the number
-    /// of a known type into the known variant.
+    /// of a known type into the known variant. SRV has no variant, see [`RecordType::SRV`].
     Other(u16),
 }
 
 impl RecordType {
+    /// Service location (RFC 2782). This is the number 33 as `Other(33)`. It is a constant and
+    /// not a variant, so the variants of the enum stay as they were. `RecordType::from(33)` gives
+    /// the same value, and it can be used in a `match` like a variant.
+    pub const SRV: RecordType = RecordType::Other(DNS_TYPE_SRV);
+
     /// The number of the type on the wire
     pub fn code(self) -> u16 {
         match self {
@@ -108,6 +115,7 @@ impl fmt::Display for RecordType {
             RecordType::TXT => write!(f, "TXT"),
             RecordType::AAAA => write!(f, "AAAA"),
             RecordType::CAA => write!(f, "CAA"),
+            RecordType::Other(DNS_TYPE_SRV) => write!(f, "SRV"),
             RecordType::Other(code) => write!(f, "TYPE{}", code),
         }
     }
@@ -158,6 +166,30 @@ pub struct SoaRecord {
     pub minimum: u32,
 }
 
+/// The data of an SRV record (RFC 2782): where a service runs
+///
+/// The owner name of the record says which service it is, for example `_imaps._tcp.example.org`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SrvRecord {
+    /// Priority of the host. The lowest number is tried first.
+    pub priority: u16,
+    /// Weight among hosts of the same priority. A higher weight gets more of the load.
+    pub weight: u16,
+    /// The port of the service on the host
+    pub port: u16,
+    /// The name of the host. The root (the empty string) means that the service is not available
+    /// at this domain, see [`SrvRecord::is_unavailable`].
+    pub target: String,
+}
+
+impl SrvRecord {
+    /// True when the target is the root name. The domain says that it does not offer the service
+    /// (RFC 2782, "a Target of `.` means that the service is decidedly not available").
+    pub fn is_unavailable(&self) -> bool {
+        self.target.is_empty()
+    }
+}
+
 /// DNS record data variants
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
@@ -193,6 +225,8 @@ pub enum RecordData {
         /// The value of the property. Bytes that are not UTF-8 become U+FFFD.
         value: String,
     },
+    /// SRV record
+    SRV(SrvRecord),
     /// Unknown record type
     Unknown,
 }
@@ -200,7 +234,8 @@ pub enum RecordData {
 impl fmt::Display for RecordData {
     /// The data as a DNS tool writes it: an address, `10 mail.example.org` for MX, the joined text
     /// of a TXT record, a name for CNAME, NS and PTR, the seven fields of an SOA record, and
-    /// `0 issue "pki.goog"` for CAA. The root name is written `.`.
+    /// `0 issue "pki.goog"` for CAA, and `5 0 993 imap.example.org` (priority, weight, port and
+    /// host) for SRV. The root name is written `.`.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fn name(name: &str) -> &str {
             if name.is_empty() {
@@ -229,6 +264,14 @@ impl fmt::Display for RecordData {
                 soa.minimum
             ),
             RecordData::CAA { flags, tag, value } => write!(f, "{} {} \"{}\"", flags, tag, value),
+            RecordData::SRV(srv) => write!(
+                f,
+                "{} {} {} {}",
+                srv.priority,
+                srv.weight,
+                srv.port,
+                name(&srv.target)
+            ),
             RecordData::Unknown => f.write_str("(unknown record type)"),
         }
     }
@@ -381,6 +424,19 @@ fn parse_data(
                 tag: String::from_utf8_lossy(tag).into_owned(),
                 value: String::from_utf8_lossy(&data[2 + tag_len..]).into_owned(),
             }
+        }
+        DNS_TYPE_SRV => {
+            // Priority, weight and port take 6 bytes. The name takes at least the final zero.
+            if data.len() < 7 {
+                return Err(Error::MalformedPacket);
+            }
+            let (target, _) = name_in_data(buffer, start + 6, end)?;
+            RecordData::SRV(SrvRecord {
+                priority: be_u16(&data[0..2]),
+                weight: be_u16(&data[2..4]),
+                port: be_u16(&data[4..6]),
+                target,
+            })
         }
         // Unknown types are skipped by their length.
         _ => RecordData::Unknown,

@@ -6,9 +6,10 @@ use crate::lookup::MxRecord;
 use crate::message::{DnsHeader, Message, Query};
 use crate::name::{canonical_name, names_equal, parent_name};
 use crate::random::random_id;
-use crate::record::{DnsRecord, RecordData, RecordType, DNS_CLASS_IN, DNS_TYPE_CNAME};
+use crate::record::{DnsRecord, RecordData, RecordType, SrvRecord, DNS_CLASS_IN, DNS_TYPE_CNAME};
 use crate::reverse::reverse_name;
 use crate::transport::{tcp_exchange, udp_exchange, Expected};
+use std::cmp::Reverse;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::thread;
@@ -117,6 +118,23 @@ impl Lookup {
             })
             .collect();
         records.sort_by_key(|record| record.priority);
+        records
+    }
+
+    /// The SRV records, in the order to try them: the lowest priority number first and, within one
+    /// priority, the highest weight first. Records that are equal in both keep the order of the
+    /// answer. A caller that wants the weighted random choice of RFC 2782 can take the records
+    /// of the first priority and draw among them by weight.
+    pub fn srv(&self) -> Vec<SrvRecord> {
+        let mut records: Vec<SrvRecord> = self
+            .records
+            .iter()
+            .filter_map(|record| match &record.data {
+                RecordData::SRV(srv) => Some(srv.clone()),
+                _ => None,
+            })
+            .collect();
+        records.sort_by_key(|record| (record.priority, Reverse(record.weight)));
         records
     }
 
@@ -456,6 +474,15 @@ impl Resolver {
     /// The MX records of a name, the lowest priority number first
     pub fn lookup_mx(&self, name: &str) -> Result<Vec<MxRecord>, Error> {
         Ok(self.lookup(name, RecordType::MX)?.mx())
+    }
+
+    /// The SRV records of a name, in the order to try them, see [`Lookup::srv`]
+    ///
+    /// The name is the whole service name, for example `_imaps._tcp.example.org`. A record whose
+    /// target is the root says that the service is not offered, see
+    /// [`SrvRecord::is_unavailable`].
+    pub fn lookup_srv(&self, name: &str) -> Result<Vec<SrvRecord>, Error> {
+        Ok(self.lookup(name, RecordType::SRV)?.srv())
     }
 
     /// The names of the name servers of a name, from its NS records
