@@ -1,8 +1,13 @@
+//! Tests that talk to the real network. They are ignored by default, because they need a network
+//! and the answers change. Run them with `cargo test -- --ignored`.
+
 use microdns::{
     lookup_ip_addresses, lookup_ip_addresses_with_config, lookup_mx_records, DnsConfig, Error,
+    RecordType, Resolver, ResolverConfig, Transport,
 };
 
 #[test]
+#[ignore = "needs the network"]
 fn test_google_mx_records() -> Result<(), Error> {
     let mx_records = lookup_mx_records("google.com")?;
 
@@ -22,6 +27,7 @@ fn test_google_mx_records() -> Result<(), Error> {
 }
 
 #[test]
+#[ignore = "needs the network"]
 fn test_a_record_resolution() -> Result<(), Error> {
     let ips = lookup_ip_addresses("google.com")?;
 
@@ -36,6 +42,7 @@ fn test_a_record_resolution() -> Result<(), Error> {
 }
 
 #[test]
+#[ignore = "needs the network"]
 fn test_aaaa_record_resolution() -> Result<(), Error> {
     // Create config with slightly longer timeout for IPv6
     let config = DnsConfig {
@@ -66,6 +73,7 @@ fn test_aaaa_record_resolution() -> Result<(), Error> {
 }
 
 #[test]
+#[ignore = "needs the network"]
 fn test_mx_server_ip_resolution() -> Result<(), Error> {
     // First get MX records
     let mx_records = lookup_mx_records("google.com")?;
@@ -90,5 +98,86 @@ fn test_mx_server_ip_resolution() -> Result<(), Error> {
         println!("  {}", ip);
     }
 
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn test_system_resolver() -> Result<(), Error> {
+    let found = Resolver::system().lookup("example.com", RecordType::A)?;
+    assert!(!found.addresses().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn test_txt_record() -> Result<(), Error> {
+    // The discovery record of Domain Connect.
+    let texts = Resolver::public().lookup_txt("_domainconnect.cloudflare.com")?;
+    assert!(texts.iter().any(|text| text.contains("cloudflare.com")));
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn test_long_txt_over_tcp() -> Result<(), Error> {
+    // Without EDNS0 the answer is limited to 512 bytes over UDP. The long TXT set of github.com
+    // is cut, and the resolver asks again over TCP.
+    let mut config = ResolverConfig::public();
+    config.edns_payload_size = None;
+    let found = Resolver::new(config).lookup("github.com", RecordType::TXT)?;
+    assert_eq!(found.transport, Transport::Tcp);
+    assert!(found.records.len() > 5);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn test_cname_chain() -> Result<(), Error> {
+    let found = Resolver::public().lookup("www.microsoft.com", RecordType::A)?;
+    assert!(!found.cnames.is_empty());
+    assert!(!found.addresses().is_empty());
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn test_missing_names() {
+    let resolver = Resolver::public();
+    let result = resolver.lookup("nonexistent-xyz-98127.example.com", RecordType::TXT);
+    assert!(result.unwrap_err().is_missing());
+    let result = resolver.lookup("nonexistent-xyz-98127.google.com", RecordType::A);
+    assert!(matches!(result, Err(Error::NxDomain)));
+    // The name exists, it holds no CNAME.
+    let result = resolver.lookup("github.com", RecordType::CNAME);
+    assert!(matches!(result, Err(Error::NoRecordsFound)));
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn test_reverse_dns() -> Result<(), Error> {
+    let names = Resolver::public().lookup_ptr("8.8.8.8".parse().unwrap())?;
+    assert_eq!(names, vec!["dns.google".to_string()]);
+    let names = Resolver::public().lookup_ptr("2001:4860:4860::8888".parse().unwrap())?;
+    assert_eq!(names, vec!["dns.google".to_string()]);
+    Ok(())
+}
+
+#[test]
+#[ignore = "needs the network"]
+fn test_authoritative_servers() -> Result<(), Error> {
+    let public = Resolver::public();
+    let delegation = public.find_delegation("www.example.com")?;
+    assert_eq!(delegation.zone, "example.com");
+    assert!(!delegation.addresses().is_empty());
+
+    let zone = delegation.resolver();
+    let answers = zone.query_each("example.com", RecordType::A);
+    assert!(!answers.is_empty());
+    for answer in answers {
+        let found = answer.result?;
+        assert!(found.authoritative);
+        assert!(!found.addresses().is_empty());
+    }
     Ok(())
 }
